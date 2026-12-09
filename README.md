@@ -25,12 +25,13 @@ Yes — you can feed **your own single 2D concept image** directly into the univ
      --out output/my_scene \
      --install-godot
 
-   # Or test immediately with ONLY 1 single 2D image (auto heuristic depth + Sobel 3D normals):
+   # Or test immediately with ONLY 1 single 2D image (sky-flood L0 + intact midground L2 + corner framing, zero roof/wall shear!):
    python3 scripts/convert_any_2d_to_hd2d.py \
      --image my_scene.png \
      --walk-y 0.72 \
      --out output/my_scene
    ```
+   - **Single-image mode (`--image` only)** keeps all midground buildings/roofs/trees united on one Z-plane (`L2`, zero wall/roof detachment) while separating sky (`L0`) and corner framing (`L3`/`L4`). Pass **Nano Banana 3 `--depth` + `--normal` + `--l0-plate`** for full 5-plane per-building 3D parallax and crisp brick/roof normal relighting.
    - Double-click `output/my_scene/preview_webgl2.html` to play and orbit **your own** 2D scene in 3D immediately!
    - Inspect `output/my_scene/qa_layers_overview.png` and auto-detected lights/walk height in `output/my_scene/scene_config.json`.
    - If you passed `--install-godot`, open `godot_project/project.godot` in Godot 4.3+ and run `main.tscn` (`--restore-demo` restores the flagship Twilight Lantern Bridge scene anytime).

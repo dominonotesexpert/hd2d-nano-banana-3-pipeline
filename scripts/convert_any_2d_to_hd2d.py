@@ -149,32 +149,157 @@ def normalize_normal_map(n_rgb: np.ndarray) -> np.ndarray:
     return np.clip((v * 0.5 + 0.5) * 255.0, 0.0, 255.0).astype(np.uint8)
 
 
-def estimate_heuristic_depth(rgb: np.ndarray) -> np.ndarray:
-    """Zero-dependency fallback depth map when the reader supplies ONLY a single 2D concept image."""
+def detect_sky_and_horizon(rgb: np.ndarray) -> np.ndarray:
+    """Detect smooth sky & distant clouds connected to top border without cutting into detailed roofs/trees."""
     h, w, _ = rgb.shape
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    y_norm = yy / float(h - 1)
-    # Perspective ground ramp (far top -> near bottom)
-    base_d = np.clip((y_norm - 0.18) / 0.82, 0.0, 1.0) ** 1.15
-    # Low-contrast cool sky stays far; high-contrast darker foreground structures stand closer
     lum = (0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]) / 255.0
-    sat = (rgb.max(axis=-1) - rgb.min(axis=-1)) / np.maximum(rgb.max(axis=-1), 1.0)
+    # Local 3x3 gradient magnitude detects crisp pixel-art outlines & roof shingles vs smooth sky/clouds!
     gx = np.abs(np.diff(lum, axis=1, prepend=lum[:, :1]))
     gy = np.abs(np.diff(lum, axis=0, prepend=lum[:1, :]))
-    edge_density = np.asarray(
-        Image.fromarray(np.clip((gx + gy) * 600.0, 0, 255).astype(np.uint8), "L").filter(ImageFilter.GaussianBlur(7)),
+    grad = gx + gy
+    grad_blur = np.asarray(
+        Image.fromarray(np.clip(grad * 800.0, 0, 255).astype(np.uint8), "L").filter(ImageFilter.GaussianBlur(1.4)),
         dtype=np.float32,
     ) / 255.0
-    # Detect dark overhanging upper-corner framing silhouettes (branches / arch corners)
-    corner_weight = np.clip((np.abs(xx / float(w) - 0.5) - 0.26) / 0.24, 0.0, 1.0) * np.clip((0.36 - y_norm) / 0.36, 0.0, 1.0)
-    corner_sil = corner_weight * np.clip((0.38 - lum) / 0.38, 0.0, 1.0)
-    # Sky suppression in upper frame where edge density is very low
-    sky_mask = (y_norm < 0.42) & (edge_density < 0.14) & (lum > 0.24)
-    depth = np.clip(base_d * 0.78 + edge_density * 0.22 + sat * 0.06 + corner_sil * 0.85, 0.0, 1.0)
-    depth = np.where(sky_mask, depth * 0.18, depth)
-    # Smooth slightly so depth bands stay coherent
-    d_im = Image.fromarray(np.clip(depth * 255.0, 0, 255).astype(np.uint8), "L").filter(ImageFilter.GaussianBlur(2.5))
+
+    yy = np.arange(h)[:, None]
+    # Sky pixels live in upper 52% of frame, have low local edge texture, and aren't very dark foliage silhouettes
+    sky_cand = (yy < int(h * 0.52)) & (grad_blur < 0.16) & (lum > 0.24)
+    # Border-seeded flood-fill from y=0..2 so enclosed bright windows/walls inside buildings are NEVER classified as sky!
+    sky = np.zeros((h, w), dtype=bool)
+    q = deque()
+    for x in range(w):
+        for y in (0, 1, 2):
+            if sky_cand[y, x] and not sky[y, x]:
+                sky[y, x] = True
+                q.append((x, y))
+    while q:
+        cx, cy = q.popleft()
+        for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
+            if 0 <= nx < w and 0 <= ny < h and sky_cand[ny, nx] and not sky[ny, nx]:
+                sky[ny, nx] = True
+                q.append((nx, ny))
+    sky = fill_small_holes(close_mask(sky, 1), max_hole_area=180)
+    # Trim 1px bright sky anti-alias halo along top ridge/treeline silhouettes so ZERO bright fringe peeks on 3D orbit
+    sky |= dilate_mask(sky, 1) & (lum > 0.48)
+    return sky
+
+
+def detect_corner_framing(rgb: np.ndarray, sky_mask: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Detect organic border-anchored foreground corner silhouettes (elliptical falloff, ZERO square box cuts!)."""
+    h, w, _ = rgb.shape
+    lum = (0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]) / 255.0
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+
+    # 1) Extreme top-corner overhanging foliage ONLY where dark silhouettes directly border the sky (L4)
+    sky_near = dilate_mask(sky_mask, 14)
+    d_tl = np.hypot(xx / (w * 0.24), yy / (h * 0.34))
+    d_tr = np.hypot((w - 1.0 - xx) / (w * 0.24), yy / (h * 0.34))
+    top_ell = (d_tl < 1.0) | (d_tr < 1.0)
+    dark_canopy = top_ell & sky_near & (~sky_mask) & (lum < 0.22)
+    l4 = np.zeros((h, w), dtype=bool)
+    q = deque()
+    for x in range(w):
+        if dark_canopy[0, x] and not l4[0, x]:
+            l4[0, x] = True
+            q.append((x, 0))
+    for y in range(int(h * 0.28)):
+        for x in (0, w - 1):
+            if dark_canopy[y, x] and not l4[y, x]:
+                l4[y, x] = True
+                q.append((x, y))
+    while q:
+        cx, cy = q.popleft()
+        for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
+            if 0 <= nx < w and 0 <= ny < h and dark_canopy[ny, nx] and not l4[ny, nx]:
+                l4[ny, nx] = True
+                q.append((nx, ny))
+    l4 = fill_small_holes(remove_small_components(close_mask(l4, 1), min_area=40), max_hole_area=180)
+
+    # 2) Bottom-corner framing foliage/rocks (L3) using smooth elliptical corner masks (NEVER grabs rectangular water boxes!)
+    d_bl = np.hypot(xx / (w * 0.23), (h - 1.0 - yy) / (h * 0.26))
+    d_br = np.hypot((w - 1.0 - xx) / (w * 0.23), (h - 1.0 - yy) / (h * 0.26))
+    bot_ell = (d_bl < 1.0) | (d_br < 1.0)
+    sat = (rgb.max(axis=-1) - rgb.min(axis=-1)) / np.maximum(rgb.max(axis=-1), 1.0)
+    # Exclude smooth horizontal water (blue-teal low vertical texture)
+    is_dark_fg = (lum < 0.24) | ((lum < 0.38) & (sat > 0.42))
+    fg_cand = bot_ell & is_dark_fg
+    l3 = np.zeros((h, w), dtype=bool)
+    q = deque()
+    for x in range(w):
+        if fg_cand[h - 1, x] and not l3[h - 1, x]:
+            l3[h - 1, x] = True
+            q.append((x, h - 1))
+    for y in range(int(h * 0.76), h):
+        for x in (0, w - 1):
+            if fg_cand[y, x] and not l3[y, x]:
+                l3[y, x] = True
+                q.append((x, y))
+    while q:
+        cx, cy = q.popleft()
+        for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
+            if 0 <= nx < w and 0 <= ny < h and fg_cand[ny, nx] and not l3[ny, nx]:
+                l3[ny, nx] = True
+                q.append((nx, ny))
+    l3 = fill_small_holes(remove_small_components(close_mask(l3, 1), min_area=56), max_hole_area=260) & (~l4)
+    return l3, l4
+
+
+def fill_sky_backdrop(master: np.ndarray, sky_mask: np.ndarray) -> np.ndarray:
+    """Create a 100% ghost-free atmospheric sky backdrop on L0 for single-image mode (no blurry building echoes!)."""
+    out = inpaint_occluded_pixels(master, dilate_mask(~sky_mask, 2), iters=24)
+    # Below the lowest sky scanline, smoothly extend the horizon twilight color downward (zero blurred building ghosts!)
+    sky_rows = np.where(sky_mask.any(axis=1))[0]
+    if len(sky_rows) > 0:
+        last_y = int(sky_rows[-1])
+        # Compute clean median horizon strip from bottom 6 rows of sky
+        h0 = max(0, last_y - 6)
+        horizon_col = np.median(out[h0 : last_y + 1].reshape(-1, 3), axis=0).astype(np.float32)
+        for y in range(last_y + 1, out.shape[0]):
+            t = min(1.0, (y - last_y) / max(1.0, out.shape[0] - last_y))
+            out[y] = horizon_col * (1.0 - 0.35 * t)
+        # Blend 12px transition band smoothly
+        b0 = max(0, last_y - 10)
+        for y in range(b0, last_y + 1):
+            w_h = (y - b0) / max(1.0, last_y - b0)
+            row_hole = ~sky_mask[y]
+            out[y, row_hole] = out[y, row_hole] * (1.0 - 0.55 * w_h) + horizon_col * (0.55 * w_h)
+    return np.clip(out, 0.0, 255.0)
+
+
+def estimate_coherent_fallback_depth(rgb: np.ndarray, sky_mask: np.ndarray, l3_mask: np.ndarray, l4_mask: np.ndarray) -> np.ndarray:
+    """Object-coherent fallback depth map for single-image mode (NEVER slices vertical buildings horizontally!)."""
+    h, w, _ = rgb.shape
+    depth = np.full((h, w), 145.0, dtype=np.float32)  # Unified midground stage (keeps entire buildings/roofs intact!)
+    depth[sky_mask] = 8.0                             # Far sky / clouds
+    depth[l3_mask] = 215.0                            # Near bottom-corner framing bushes/props
+    depth[l4_mask] = 248.0                            # Extreme top-corner overhanging branches
+    d_im = Image.fromarray(np.clip(depth, 0, 255).astype(np.uint8), "L").filter(ImageFilter.GaussianBlur(1.5))
     return np.asarray(d_im, dtype=np.float32)
+
+
+def find_depth_valley_thresholds(smooth_dep: np.ndarray) -> Tuple[float, float, float, float]:
+    """Find natural histogram valleys in a real NB3 depth map so layer cuts NEVER bisect a building's depth peak!"""
+    vals = smooth_dep[smooth_dep > 16.0]
+    if len(vals) < 2000:
+        return 45.0, 115.0, 185.0, 222.0
+    hist, _ = np.histogram(vals, bins=256, range=(0, 256))
+    # Smooth 1D histogram with Gaussian kernel to find stable valleys between depth planes
+    k = np.exp(-0.5 * (np.arange(-6, 7) / 2.5) ** 2)
+    k /= k.sum()
+    hs = np.convolve(hist.astype(np.float32), k, mode="same")
+    qs = np.percentile(vals, [28, 56, 82, 93])
+    snapped = []
+    for q in qs:
+        lo = max(18, int(q) - 18)
+        hi = min(250, int(q) + 18)
+        best = lo + int(np.argmin(hs[lo : hi + 1]))
+        snapped.append(float(best))
+    # Ensure strictly monotonic separation
+    for i in range(1, len(snapped)):
+        if snapped[i] <= snapped[i - 1] + 6.0:
+            snapped[i] = min(252.0, snapped[i - 1] + 8.0)
+    return snapped[0], snapped[1], snapped[2], snapped[3]
 
 
 def estimate_normals_from_rgb_depth(rgb: np.ndarray, depth: np.ndarray) -> np.ndarray:
@@ -735,14 +860,22 @@ def main() -> None:
     master = load_rgb(args.image, (W, H), Image.Resampling.LANCZOS)
     Image.fromarray(np.clip(master, 0, 255).astype(np.uint8), "RGB").save(out_dir / "master_640.png")
 
-    # Depth: NB3 depth OR heuristic fallback
-    if args.depth and args.depth.is_file():
+    # Depth & Layer Decomposition:
+    #  - With real NB3 --depth: valley-aware 5-plane Z slicing (keeps buildings intact on their true depth peaks!)
+    #  - Single-image-only fallback (no --depth): sky-flood L0 + unified intact midground L2 + border-anchored L3/L4
+    #    framing silhouettes -> GUARANTEES ZERO roof/wall horizontal shear!
+    has_real_depth = bool(args.depth and args.depth.is_file())
+    if has_real_depth:
         print(f"2) Using provided metric depth map: {args.depth}")
         raw_dep = load_l(args.depth, (W, H), Image.Resampling.LANCZOS)
+        smooth_dep = bilateral_smooth_depth(raw_dep, radius=4, sigma_s=3.0, sigma_r=22.0)
     else:
-        print("2) No --depth provided -> estimating heuristic perspective/silhouette depth map (pass NB3 --depth for best 3D!)")
-        raw_dep = estimate_heuristic_depth(master)
-    smooth_dep = bilateral_smooth_depth(raw_dep, radius=4, sigma_s=3.0, sigma_r=22.0)
+        print("2) No --depth provided -> running object-coherent sky/midground/framing decomposition (ZERO roof/wall shear!)")
+        print("   Tip: Pass Nano Banana 3 --depth + --normal + --l0-plate for full 5-plane per-building parallax.")
+        sky_m = detect_sky_and_horizon(master)
+        l3_fb, l4_fb = detect_corner_framing(master, sky_m)
+        raw_dep = estimate_coherent_fallback_depth(master, sky_m, l3_fb, l4_fb)
+        smooth_dep = raw_dep.copy()
     Image.fromarray(np.clip(raw_dep, 0, 255).astype(np.uint8), "L").save(out_dir / "raw_depth_640.png")
     Image.fromarray(np.clip(smooth_dep, 0, 255).astype(np.uint8), "L").save(out_dir / "smooth_depth_640.png")
 
@@ -760,47 +893,52 @@ def main() -> None:
     Image.fromarray(nrm_smooth_u8, "RGB").save(out_dir / "raw_normal_smooth.png")
     Image.fromarray(nrm_pix_u8, "RGB").save(out_dir / "pixel_normal_full.png")
 
-    # Adaptive 5-layer depth decomposition (zero hardcoded coordinates!)
-    print("4) Adaptive 5-layer Z-plane decomposition + occlusion healing...")
+    # Adaptive 5-layer depth decomposition (zero hardcoded coordinates, zero roof/wall shear!)
+    print("4) Adaptive Z-plane decomposition + occlusion healing...")
     yy, xx = np.mgrid[0:H, 0:W]
-    non_sky = smooth_dep > 16.0
-    if non_sky.sum() > 2000:
-        t1, t2, t3, t4 = np.percentile(smooth_dep[non_sky], [28, 56, 82, 93])
+    if has_real_depth:
+        t1, t2, t3, t4 = find_depth_valley_thresholds(smooth_dep)
+        t4 = min(t4, 222.0)  # Keep near overhanging top-corner foliage cleanly on L4
+        print(f"   Valley-snapped depth thresholds: t1={t1:.0f}, t2={t2:.0f}, t3={t3:.0f}, t4={t4:.0f}")
+        frame_zone = (yy < int(H * 0.30)) & ((xx < int(W * 0.26)) | (xx > int(W * 0.74)))
+        l4_mask = remove_small_components(close_mask((smooth_dep >= t4) & frame_zone, 1), min_area=24)
+        # Keep the center walkable hero band strictly on L2 (never accidentally pull the ground deck into L3!)
+        walk_band_center = (np.abs(yy / float(H) - float(args.walk_y)) < 0.055) & (xx > int(W * 0.18)) & (xx < int(W * 0.82))
+        l3_raw = (smooth_dep >= t3) & (~l4_mask) & (~walk_band_center)
+        l3_mask = fill_small_holes(remove_small_components(close_mask(l3_raw, 1), min_area=32), max_hole_area=240)
+        l2_raw = (smooth_dep >= t2) & (~l4_mask)
+        l2_mask = fill_small_holes(remove_small_components(close_mask(l2_raw, 1), min_area=32), max_hole_area=320)
+        if args.l1_plate and args.l1_plate.is_file():
+            l1_src = load_rgb(args.l1_plate, (W, H), Image.Resampling.LANCZOS)
+        else:
+            l1_src = inpaint_occluded_pixels(master, dilate_mask(l2_mask | l3_mask | l4_mask, 2), iters=22)
+        if args.l0_plate and args.l0_plate.is_file():
+            l0_src = load_rgb(args.l0_plate, (W, H), Image.Resampling.LANCZOS)
+        else:
+            l0_src = inpaint_occluded_pixels(master, dilate_mask((smooth_dep >= t1), 2), iters=30)
+        is_flat_water = (nrm_pix_u8[..., 1] > 220) & (nrm_pix_u8[..., 2] < 190) & (np.abs(nrm_pix_u8[..., 0].astype(np.int16) - 128) < 32)
+        if args.l1_plate and args.l1_plate.is_file() and args.l0_plate and args.l0_plate.is_file():
+            diff_10 = np.abs(l1_src - l0_src).mean(axis=-1)
+            l1_raw = ((diff_10 > 16.0) & (~is_flat_water)) | ((smooth_dep >= t1) & (smooth_dep < t2) & (~is_flat_water))
+        else:
+            l1_raw = (smooth_dep >= t1) & (~l4_mask) & (~is_flat_water)
+        l1_mask = fill_small_holes(remove_small_components(close_mask(l1_raw, 1), min_area=32), max_hole_area=320)
+        l2_src = inpaint_occluded_pixels(master, dilate_mask(l3_mask | l4_mask, 1) & l2_mask, iters=18)
     else:
-        t1, t2, t3, t4 = 45.0, 115.0, 185.0, 222.0
-
-    # L4: extreme near framing elements (top/left/right framing corners or highest 7% depth)
-    frame_zone = (yy < int(H * 0.34)) | (xx < int(W * 0.20)) | (xx > int(W * 0.80))
-    l4_mask = remove_small_components(close_mask((smooth_dep >= t4) & frame_zone, 1), min_area=24)
-
-    # L3: near foreground occluders IN FRONT of the walking hero
-    l3_raw = (smooth_dep >= t3) & (~l4_mask)
-    l3_mask = fill_small_holes(remove_small_components(close_mask(l3_raw, 1), min_area=32), max_hole_area=240)
-
-    # L2: main playable hero stage band (walkable ground + midground structures)
-    l2_raw = (smooth_dep >= t2) & (~l4_mask)
-    l2_mask = fill_small_holes(remove_small_components(close_mask(l2_raw, 1), min_area=32), max_hole_area=320)
-
-    # L1: mid-far architecture / hills / trees behind L2
-    if args.l1_plate and args.l1_plate.is_file():
-        l1_src = load_rgb(args.l1_plate, (W, H), Image.Resampling.LANCZOS)
-    else:
-        l1_src = inpaint_occluded_pixels(master, dilate_mask(l2_mask | l3_mask | l4_mask, 2), iters=22)
-
-    if args.l0_plate and args.l0_plate.is_file():
-        l0_src = load_rgb(args.l0_plate, (W, H), Image.Resampling.LANCZOS)
-    else:
-        l0_src = inpaint_occluded_pixels(master, dilate_mask((smooth_dep >= t1), 2), iters=30)
-
-    if args.l1_plate and args.l1_plate.is_file() and args.l0_plate and args.l0_plate.is_file():
-        diff_10 = np.abs(l1_src - l0_src).mean(axis=-1)
-        l1_raw = (diff_10 > 13.0) | ((smooth_dep >= t1) & (smooth_dep < t2))
-    else:
-        l1_raw = (smooth_dep >= t1) & (~l4_mask)
-    l1_mask = fill_small_holes(remove_small_components(close_mask(l1_raw, 1), min_area=32), max_hole_area=320)
-
-    # Heal L2 behind L3 foreground occluders so walking behind pillars/props never reveals holes!
-    l2_src = inpaint_occluded_pixels(master, dilate_mask(l3_mask | l4_mask, 1) & l2_mask, iters=18)
+        # Single-image-only mode: keep ALL midground buildings/roofs/trees 100% intact on L2!
+        # L0 = ghost-free sunset/sky backdrop (z=-5.2), L1 = empty (no mid-building cuts!), L2 = unified intact scene (z=0.0),
+        # L3 = organic bottom-corner framing bushes (z=+0.95), L4 = top-corner overhanging sky branches (z=+2.15).
+        l4_mask = l4_fb
+        l3_mask = l3_fb
+        l2_mask = (~sky_m) & (~l4_mask)
+        l2_mask = fill_small_holes(remove_small_components(close_mask(l2_mask, 1), min_area=32), max_hole_area=400)
+        l1_mask = np.zeros((H, W), dtype=bool)
+        if args.l0_plate and args.l0_plate.is_file():
+            l0_src = load_rgb(args.l0_plate, (W, H), Image.Resampling.LANCZOS)
+        else:
+            l0_src = fill_sky_backdrop(master, sky_m)
+        l1_src = l0_src.copy()
+        l2_src = inpaint_occluded_pixels(master, dilate_mask(l3_mask | l4_mask, 1) & l2_mask, iters=18)
     l0_mask = np.ones((H, W), dtype=bool)
 
     print("5) Locking all 5 layers to shared 96-color zero-dither palette & baking maps...")
