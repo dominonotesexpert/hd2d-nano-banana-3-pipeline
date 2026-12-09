@@ -4,6 +4,37 @@ Turn **one single 2D concept image** into a **playable, 60 FPS, dynamically reli
 
 ![Nano Banana 3 to HD-2D Pipeline Preview](preview.jpg)
 
+## Quickstart: Convert YOUR OWN 2D Concept Image (3 Steps)
+
+Yes — you can feed **your own single 2D concept image** directly into the universal CLI (`scripts/convert_any_2d_to_hd2d.py`, zero hardcoded paths or coordinates) to generate both an offline playable WebGL2 preview and a Godot 4 scene:
+
+1. **Install Python dependencies** (`Pillow` + `NumPy` only, zero heavy ML packages):
+   ```bash
+   pip install -r requirements.txt
+   ```
+2. **(Recommended for best 3D parallax & brick relighting)** Generate 0px-aligned **3D Surface Normals**, **Monocular Depth**, and optional **Inpainted Background Plates** from your 2D image using the copy-paste Nano Banana 3 prompts in [`prompts/NB3_PROMPTS.md`](prompts/NB3_PROMPTS.md).
+3. **Run ONE command**:
+   ```bash
+   # Full Nano Banana 3 quality (recommended):
+   python3 scripts/convert_any_2d_to_hd2d.py \
+     --image my_scene.png \
+     --depth my_depth.png \
+     --normal my_normal.png \
+     --l0-plate my_l0_inpainted.png \
+     --walk-y 0.72 \
+     --out output/my_scene \
+     --install-godot
+
+   # Or test immediately with ONLY 1 single 2D image (auto heuristic depth + Sobel 3D normals):
+   python3 scripts/convert_any_2d_to_hd2d.py \
+     --image my_scene.png \
+     --walk-y 0.72 \
+     --out output/my_scene
+   ```
+   - Double-click `output/my_scene/preview_webgl2.html` to play and orbit **your own** 2D scene in 3D immediately!
+   - Inspect `output/my_scene/qa_layers_overview.png` and auto-detected lights/walk height in `output/my_scene/scene_config.json`.
+   - If you passed `--install-godot`, open `godot_project/project.godot` in Godot 4.3+ and run `main.tscn` (`--restore-demo` restores the flagship Twilight Lantern Bridge scene anytime).
+
 ## What This Pipeline Solves (Observed Pitfalls -> Deterministic Fixes)
 
 1. **Pitfall #1 — Naive Single-Mesh Depth Displacement (`Flying Pixels` + Brick Pits)**
@@ -44,7 +75,10 @@ Open `godot_project/project.godot` in Godot 4.3+ (verified on Godot 4.7.2 `gl_co
 ## Repository Layout
 
 - `index.html` / `demo/index.html` — Self-contained offline-ready WebGL2 HD-2D Interactive Lab (~2.66 MB)
-- `godot_project/` — Complete Godot 4 project (`main.tscn`, `main.gd`, `capture_hd2d_gpu.gd`, all 7 `.gdshader` files, seamless `noise_tile_256.png`, and all baked `640x360` pixel layers, 3D normals, smoothed depth, emissive masks & 4-frame hero sprite sheet)
-- `scripts/nb3_hd2d_bake.py` — Deterministic Python (`PIL` + `NumPy`) layer extractor, bilateral depth smoother, normal renormalizer, 96-color shared palette locker, seamless FBM noise tile generator, and sprite-sheet cleaner
+- `prompts/NB3_PROMPTS.md` — Copy-paste Nano Banana 3 (`gemini-nano-banana-3`) prompts for 0px-aligned 3D surface normals, monocular depth, background inpainting plates, and 4-frame hero sprite sheets
+- `scripts/convert_any_2d_to_hd2d.py` — **Universal 1-command CLI** to convert ANY 2D concept image into 5 Z-planes, 96-color palette lock, pixel-locked normals, smoothed depth, auto-detected `scene_config.json`, Godot 4 assets, and a standalone WebGL2 playable HTML preview
+- `scripts/nb3_hd2d_bake.py` — Flagship Twilight Lantern Bridge deterministic baker
 - `scripts/build_web_lab.py` — Standalone HTML5/WebGL2 bundler
+- `godot_project/` — Complete Godot 4 project (`main.tscn`, `main.gd` with automatic `scene_config.json` custom scene support, `capture_hd2d_gpu.gd`, all 7 `.gdshader` files, seamless `noise_tile_256.png`, and flagship Twilight Lantern Bridge `640x360` assets)
+- `requirements.txt` — Minimal Python dependencies (`pillow`, `numpy`)
 - `preview.jpg` — 1920x1080 Z-Explode vs Live HD-2D preview

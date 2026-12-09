@@ -7,7 +7,7 @@ extends SceneTree
 ##  - 3D Airborne Volumetric Street Lantern Cones + Slanted Crescent Moon God-Rays
 ##  - 3D Domain-Warped Drifting Alpine Valley & Low River Mist (GDQuest clouds2D pattern)
 
-const OUT_ROOT := "/Volumes/SignalAtlasForX/ContentLab/2026-12-09-hd2d-nano-banana-3-pipeline/frames"
+const OUT_ROOT := "res://../frames"
 const NATIVE_W := 1920
 const NATIVE_H := 1080
 const OUT_W := 1920
@@ -539,7 +539,7 @@ func _run() -> void:
 	await process_frame
 
 	if qa_mode:
-		var qa_dir := OUT_ROOT + "/qa"
+		var qa_dir := ProjectSettings.globalize_path(OUT_ROOT) + "/qa"
 		DirAccess.make_dir_recursive_absolute(qa_dir)
 		var qa_frames := [
 			[96, "v4_qa_01_explode.png"],
@@ -566,7 +566,7 @@ func _run() -> void:
 		quit(0)
 		return
 
-	var seq_dir := OUT_ROOT + "/gpu_seq"
+	var seq_dir := ProjectSettings.globalize_path(OUT_ROOT) + "/gpu_seq"
 	DirAccess.make_dir_recursive_absolute(seq_dir)
 	var raw_path := seq_dir + "/v4_1080p60.rgb24"
 	var raw_f := FileAccess.open(raw_path, FileAccess.WRITE)

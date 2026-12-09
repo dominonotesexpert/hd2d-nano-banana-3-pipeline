@@ -25,7 +25,7 @@ from typing import List, Tuple
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-ROOT = Path("/Volumes/SignalAtlasForX/ContentLab/2026-12-09-hd2d-nano-banana-3-pipeline")
+ROOT = Path(__file__).resolve().parent.parent
 RAW = ROOT / "assets" / "raw_nb3"
 BAKED = ROOT / "assets" / "baked"
 GODOT_ASSETS = ROOT / "godot_project" / "assets"

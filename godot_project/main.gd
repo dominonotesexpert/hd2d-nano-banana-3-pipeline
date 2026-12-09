@@ -55,6 +55,22 @@ var cam_yaw := 0.0
 var cam_pitch := -0.04
 var dragging := false
 var last_mouse := Vector2.ZERO
+var is_custom_scene := false
+var custom_hero_y := -0.425
+var custom_hero_feet_y := -1.075
+var custom_brazier_base := Vector3(-3.39, -1.55, 0.95)
+var custom_has_bridge_refl := true
+
+
+func _load_scene_config() -> Dictionary:
+	var p := ProjectSettings.globalize_path("res://assets/scene_config.json")
+	if not FileAccess.file_exists(p):
+		return {}
+	var txt := FileAccess.get_file_as_string(p)
+	var parsed = JSON.parse_string(txt)
+	if parsed is Dictionary:
+		return parsed
+	return {}
 
 
 func _load_tex(path: String, mip: bool = false) -> ImageTexture:
@@ -236,6 +252,40 @@ func _ready() -> void:
 	post_rect.material = post_mat
 	cl.add_child(post_rect)
 
+	var cfg := _load_scene_config()
+	is_custom_scene = (str(cfg.get("preset", "")) == "custom")
+	if is_custom_scene:
+		custom_hero_y = float(cfg.get("hero_y", -0.425))
+		custom_hero_feet_y = float(cfg.get("hero_feet_y", -1.075))
+		custom_has_bridge_refl = false
+		var bw: Array = cfg.get("brazier_world", [-3.39, -1.55, 0.95])
+		custom_brazier_base = Vector3(float(bw[0]), float(bw[1]), float(bw[2]))
+		var lw: Array = cfg.get("lantern_world", [[-2.697, 0.172, 0.22], [-0.019, 0.172, 0.22], [2.678, 0.172, 0.22]])
+		var lu: Array = cfg.get("lantern_uvs", [[0.280, 0.470, 1.0], [0.498, 0.470, 1.0], [0.719, 0.470, 1.0]])
+		var bu: Array = cfg.get("brazier_uv", [0.194, 0.758, 0.0])
+		var hc: Array = cfg.get("haze_color", [0.08, 0.13, 0.25])
+		var sl: Array = cfg.get("sky_light_uv", [0.650, 0.140])
+		var gc: Array = cfg.get("godray_color", [0.48, 0.68, 0.96])
+		for mat in layer_mats:
+			mat.set_shader_parameter("u_is_custom", 1.0)
+			mat.set_shader_parameter("u_water_y", float(cfg.get("water_y", 1.25)))
+			mat.set_shader_parameter("u_shadow_uv_y", Vector2(float(cfg.get("shadow_uv_min", 0.66)), float(cfg.get("shadow_uv_max", 0.76))))
+			mat.set_shader_parameter("u_ambient_boost", float(cfg.get("ambient_boost", 1.0)))
+			mat.set_shader_parameter("u_haze_color", Vector3(float(hc[0]), float(hc[1]), float(hc[2])))
+			mat.set_shader_parameter("u_lantern_0", Vector3(float(lw[0][0]), float(lw[0][1]), float(lw[0][2])))
+			mat.set_shader_parameter("u_lantern_1", Vector3(float(lw[1][0]), float(lw[1][1]), float(lw[1][2])))
+			mat.set_shader_parameter("u_lantern_2", Vector3(float(lw[2][0]), float(lw[2][1]), float(lw[2][2])))
+			mat.set_shader_parameter("u_lantern_0_str", float(lu[0][2]))
+			mat.set_shader_parameter("u_lantern_1_str", float(lu[1][2]))
+			mat.set_shader_parameter("u_lantern_2_str", float(lu[2][2]))
+			mat.set_shader_parameter("u_brazier_str", float(bu[2]))
+		lantern_cones_mat.set_shader_parameter("u_cone_0", Vector3(float(lu[0][0]), float(lu[0][1]), float(lu[0][2])))
+		lantern_cones_mat.set_shader_parameter("u_cone_1", Vector3(float(lu[1][0]), float(lu[1][1]), float(lu[1][2])))
+		lantern_cones_mat.set_shader_parameter("u_cone_2", Vector3(float(lu[2][0]), float(lu[2][1]), float(lu[2][2])))
+		lantern_cones_mat.set_shader_parameter("u_brazier_cone", Vector3(float(bu[0]), float(bu[1]), float(bu[2])))
+		post_mat.set_shader_parameter("u_sky_light_uv", Vector2(float(sl[0]), float(sl[1])))
+		post_mat.set_shader_parameter("u_godray_color", Vector3(float(gc[0]), float(gc[1]), float(gc[2])))
+
 	hud_label = Label.new()
 	hud_label.position = Vector2(22, 18)
 	hud_label.add_theme_color_override("font_color", Color(0.92, 0.96, 1.0, 0.92))
@@ -305,14 +355,14 @@ func _process(delta: float) -> void:
 	var walk_frame := int(floor(t_sec * 7.5)) % 4 if abs(move) > 0.01 else 1
 	var bob := sin(t_sec * 15.0) * 0.020 if abs(move) > 0.01 else 0.0
 	var hero_z := 0.28 * explode_cur
-	var hero_feet := Vector3(hero_x, -1.075, hero_z)
-	hero_node.position = Vector3(hero_x, -0.425 + bob, hero_z)
+	var hero_feet := Vector3(hero_x, custom_hero_feet_y, hero_z)
+	hero_node.position = Vector3(hero_x, custom_hero_y + bob, hero_z)
 	hero_mat.set_shader_parameter("frame_idx", walk_frame)
 	hero_mat.set_shader_parameter("facing", hero_dir)
 	hero_mat.set_shader_parameter("u_time", t_sec)
 	hero_mat.set_shader_parameter("u_mode", 2 if render_mode == 10 else render_mode)
 
-	var hero_light := Vector3(hero_x + 0.36 * hero_dir, -0.52 + bob, hero_z + 0.26)
+	var hero_light := Vector3(hero_x + 0.36 * hero_dir, custom_hero_y - 0.095 + bob, hero_z + 0.26)
 	var is_pitfall_mesh := (render_mode == 10)
 	var hero_visible := (not is_pitfall_mesh) and (render_mode != 0 or explode_cur > 0.2)
 	pitfall_mesh.visible = is_pitfall_mesh
@@ -332,13 +382,13 @@ func _process(delta: float) -> void:
 		mat.set_shader_parameter("u_hero_feet_pos", hero_feet)
 		mat.set_shader_parameter("u_hero_vis", 1.0 if hero_visible else 0.0)
 		mat.set_shader_parameter("u_frame_alpha", 0.0)
-		mat.set_shader_parameter("u_brazier_pos", Vector3(-3.39, -1.55, 0.95 * explode_cur + 0.12))
+		mat.set_shader_parameter("u_brazier_pos", Vector3(custom_brazier_base.x, custom_brazier_base.y, custom_brazier_base.z * explode_cur + 0.12))
 
 	var show_atmo := (not is_pitfall_mesh) and (render_mode == 2) and (explode_cur > 0.35)
 	mist_far.visible = show_atmo
-	mist_river.visible = show_atmo
-	refl_town.visible = show_atmo
-	refl_bridge.visible = show_atmo
+	mist_river.visible = show_atmo and (not is_custom_scene)
+	refl_town.visible = show_atmo and custom_has_bridge_refl
+	refl_bridge.visible = show_atmo and custom_has_bridge_refl
 	lantern_cones.visible = show_atmo
 	if show_atmo:
 		var z_rt := -2.16 * explode_cur

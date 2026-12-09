@@ -33,6 +33,14 @@ uniform vec3 u_lantern_0 = vec3(-2.697, 0.172, 0.22);
 uniform vec3 u_lantern_1 = vec3(-0.019, 0.172, 0.22);
 uniform vec3 u_lantern_2 = vec3( 2.678, 0.172, 0.22);
 uniform vec3 u_brazier_pos = vec3(-3.39, -1.55, 1.05);
+uniform float u_lantern_0_str = 1.0;
+uniform float u_lantern_1_str = 1.0;
+uniform float u_lantern_2_str = 1.0;
+uniform float u_brazier_str = 1.0;
+uniform float u_water_y = 0.492;
+uniform vec2 u_shadow_uv_y = vec2(0.620, 0.680);
+uniform float u_ambient_boost = 1.0;
+uniform float u_is_custom = 0.0;
 
 varying vec3 v_world_pos;
 
@@ -134,7 +142,7 @@ void vertex() {
 
 void fragment() {
     vec2 uv = UV;
-    float fjord_blend = (layer_id < 0.5) ? smoothstep(0.492, 0.578, uv.y) : 0.0;
+    float fjord_blend = (layer_id < 0.5 && u_water_y < 0.99) ? smoothstep(u_water_y, u_water_y + 0.086, uv.y) : 0.0;
     vec4 alb = sample_sharp_rgba(albedo_tex, uv);
 
     float border_d = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y) * (9.0 / 16.0));
@@ -206,17 +214,17 @@ void fragment() {
                 );
             }
 
-            // 3) 3 Bridge Street Lanterns + Left Blazing Brazier
+            // 3) 3 Bridge Street Lanterns + Left Blazing Brazier (or auto-detected custom scene lights!)
             vec3 lan_term = vec3(0.0);
             if (layer_id >= 1.5) {
-                lan_term += calc_point_3band(v_world_pos, N, u_lantern_0, vec3(1.38, 0.86, 0.28), 2.50, 1.15 * flick_l0);
-                lan_term += calc_point_3band(v_world_pos, N, u_lantern_1, vec3(1.38, 0.86, 0.28), 2.50, 1.15 * flick_l1);
-                lan_term += calc_point_3band(v_world_pos, N, u_lantern_2, vec3(1.38, 0.86, 0.28), 2.50, 1.15 * flick_l2);
-                lan_term += calc_point_3band(v_world_pos, N, u_brazier_pos, vec3(1.42, 0.62, 0.18), 2.70, 1.24 * flick_b);
+                if (u_lantern_0_str > 0.01) lan_term += calc_point_3band(v_world_pos, N, u_lantern_0, vec3(1.38, 0.86, 0.28), 2.50, 1.15 * u_lantern_0_str * flick_l0);
+                if (u_lantern_1_str > 0.01) lan_term += calc_point_3band(v_world_pos, N, u_lantern_1, vec3(1.38, 0.86, 0.28), 2.50, 1.15 * u_lantern_1_str * flick_l1);
+                if (u_lantern_2_str > 0.01) lan_term += calc_point_3band(v_world_pos, N, u_lantern_2, vec3(1.38, 0.86, 0.28), 2.50, 1.15 * u_lantern_2_str * flick_l2);
+                if (u_brazier_str > 0.01) lan_term += calc_point_3band(v_world_pos, N, u_brazier_pos, vec3(1.42, 0.62, 0.18), 2.70, 1.24 * u_brazier_str * flick_b);
             }
 
-            // 4) Harbor Tavern & Cottage Warm Window Spill onto surrounding timber & stone quay (L1)
-            if (layer_id > 0.5 && layer_id < 1.5) {
+            // 4) Harbor Tavern & Cottage Warm Window Spill onto surrounding timber & stone quay (Twilight Bridge L1)
+            if (u_is_custom < 0.5 && layer_id > 0.5 && layer_id < 1.5) {
                 vec2 w_pts[5] = vec2[5](vec2(0.185, 0.420), vec2(0.125, 0.440), vec2(0.360, 0.425), vec2(0.472, 0.442), vec2(0.775, 0.375));
                 for (int i = 0; i < 5; i++) {
                     vec2 dw = (uv - w_pts[i]) * vec2(16.0 / 9.0, 1.0);
@@ -225,13 +233,13 @@ void fragment() {
                 }
             }
 
-            vec3 light_sum = ambient + moon_term + hero_term + lan_term;
+            vec3 light_sum = (ambient * u_ambient_boost) + moon_term + hero_term + lan_term;
             // Warm filmic compression -> rich golden brick detail, ZERO white burnout!
             vec3 light_shaped = light_sum / (1.0 + max(light_sum - vec3(1.20), vec3(0.0)) * 0.68);
             col = base * light_shaped;
 
-            // POST-LIGHTING GROUNDED HERO CONTACT SHADOW + DYNAMIC SWINGING CAST SHADOW on L2 cobblestones!
-            if (layer_id > 1.5 && layer_id < 2.5 && u_hero_vis > 0.5 && uv.y > 0.620 && uv.y < 0.680) {
+            // POST-LIGHTING GROUNDED HERO CONTACT SHADOW + DYNAMIC SWINGING CAST SHADOW on walkable L2 deck!
+            if (layer_id > 1.5 && layer_id < 2.5 && u_hero_vis > 0.5 && uv.y > u_shadow_uv_y.x && uv.y < u_shadow_uv_y.y) {
                 vec2 d_foot = vec2((v_world_pos.x - u_hero_feet_pos.x) / 0.46, (v_world_pos.y - (u_hero_feet_pos.y + 0.045)) / 0.115);
                 float c_sh = 1.0 - smoothstep(0.35, 1.0, length(d_foot));
 

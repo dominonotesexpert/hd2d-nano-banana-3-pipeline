@@ -19,6 +19,8 @@ uniform float u_split_tilt = 0.0;
 uniform vec3 u_laser_color = vec3(0.28, 0.90, 1.0);
 uniform vec2 u_hero_uv = vec2(0.5, 0.62);
 uniform float u_hero_aura = 1.0;
+uniform vec2 u_sky_light_uv = vec2(0.650, 0.140);
+uniform vec3 u_godray_color = vec3(0.48, 0.68, 0.96);
 
 vec3 bright_extract(sampler2D tex, vec2 uv) {
     vec3 c = texture(tex, clamp(uv, vec2(0.0), vec2(1.0))).rgb;
@@ -102,9 +104,9 @@ void fragment() {
             col += sample_bloom(vp_main, uv) * u_bloom_strength;
         }
 
-        // 2) Silky Multi-Ribbon Volumetric Moonlight God-Rays slanting from Crescent Moon (0.65, 0.14)!
+        // 2) Silky Multi-Ribbon Volumetric Moonlight / Sunlight God-Rays slanting from Sky Origin!
         if (u_godrays_strength > 0.01) {
-            vec2 m_orig = vec2(0.650, 0.140);
+            vec2 m_orig = u_sky_light_uv;
             vec2 rel = uv - m_orig;
             float along = rel.y;
             if (along > -0.02 && along < 0.72) {
@@ -118,7 +120,7 @@ void fragment() {
                     float rib1 = 0.5 + 0.5 * sin(u_r * 13.5 + sin(u_time * 0.45) * 0.65);
                     float rib2 = 0.5 + 0.5 * sin(u_r * 22.0 - u_time * 0.32 + 1.2);
                     float raw_ray = edge * v_fade * mix(0.45, 1.0, clamp(rib1 * 0.65 + rib2 * 0.35, 0.0, 1.0));
-                    col += vec3(0.48, 0.68, 0.96) * raw_ray * 0.22 * u_godrays_strength;
+                    col += u_godray_color * raw_ray * 0.22 * u_godrays_strength;
                 }
             }
         }

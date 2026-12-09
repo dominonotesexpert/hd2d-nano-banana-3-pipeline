@@ -15,8 +15,8 @@ import base64
 import json
 from pathlib import Path
 
-ROOT = Path("/Volumes/SignalAtlasForX/ContentLab/2026-12-09-hd2d-nano-banana-3-pipeline")
-BAKED = ROOT / "assets" / "baked"
+ROOT = Path(__file__).resolve().parent.parent
+BAKED = ROOT / "godot_project" / "assets"
 OUT_HTML = ROOT / "demo" / "index.html"
 
 ASSET_KEYS = [
