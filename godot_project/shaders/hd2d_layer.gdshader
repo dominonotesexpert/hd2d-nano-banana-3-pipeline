@@ -194,49 +194,72 @@ void fragment() {
         bool is_sky = (layer_id < 0.5) && (uv.y < 0.36) && (texture(depth_tex, uv).r < 0.06);
 
         if (!is_sky) {
-            vec3 ambient = vec3(0.19, 0.25, 0.42);
-            if (layer_id < 0.5) ambient = vec3(0.32, 0.40, 0.62);
-            else if (layer_id < 1.5) ambient = vec3(0.24, 0.30, 0.48);
-            else if (layer_id > 3.5) ambient = vec3(0.16, 0.22, 0.36);
-
-            // 1) Crisp Silver-Blue Crescent Moonlight (from upper-right)
-            vec3 moon_dir = normalize(vec3(0.46, 0.76, 0.46));
-            float m_ndl = max(dot(N, moon_dir), 0.0);
-            vec3 moon_term = vec3(0.34, 0.50, 0.82) * quantize_3band(m_ndl)
-                           + vec3(0.18, 0.28, 0.46) * smoothstep(0.67, 0.73, m_ndl);
-
-            // 2) Dynamic Hero Handheld Lantern
-            vec3 hero_term = vec3(0.0);
-            if (u_hero_vis > 0.5) {
-                hero_term = calc_point_3band(
-                    v_world_pos, N, u_hero_light_pos,
-                    vec3(1.22, 0.78, 0.28), 3.10, u_hero_light_power * flick_h
-                );
-            }
-
-            // 3) 3 Bridge Street Lanterns + Left Blazing Brazier (or auto-detected custom scene lights!)
-            vec3 lan_term = vec3(0.0);
-            if (layer_id >= 1.5) {
-                if (u_lantern_0_str > 0.01) lan_term += calc_point_3band(v_world_pos, N, u_lantern_0, vec3(1.38, 0.86, 0.28), 2.50, 1.15 * u_lantern_0_str * flick_l0);
-                if (u_lantern_1_str > 0.01) lan_term += calc_point_3band(v_world_pos, N, u_lantern_1, vec3(1.38, 0.86, 0.28), 2.50, 1.15 * u_lantern_1_str * flick_l1);
-                if (u_lantern_2_str > 0.01) lan_term += calc_point_3band(v_world_pos, N, u_lantern_2, vec3(1.38, 0.86, 0.28), 2.50, 1.15 * u_lantern_2_str * flick_l2);
-                if (u_brazier_str > 0.01) lan_term += calc_point_3band(v_world_pos, N, u_brazier_pos, vec3(1.42, 0.62, 0.18), 2.70, 1.24 * u_brazier_str * flick_b);
-            }
-
-            // 4) Harbor Tavern & Cottage Warm Window Spill onto surrounding timber & stone quay (Twilight Bridge L1)
-            if (u_is_custom < 0.5 && layer_id > 0.5 && layer_id < 1.5) {
-                vec2 w_pts[5] = vec2[5](vec2(0.185, 0.420), vec2(0.125, 0.440), vec2(0.360, 0.425), vec2(0.472, 0.442), vec2(0.775, 0.375));
-                for (int i = 0; i < 5; i++) {
-                    vec2 dw = (uv - w_pts[i]) * vec2(16.0 / 9.0, 1.0);
-                    float wg = exp(-dot(dw, dw) * 34.0);
-                    lan_term += vec3(1.05, 0.64, 0.24) * smooth_step_bands(wg, 5.0) * 0.62;
+            if (u_is_custom > 0.5) {
+                // Artist-faithful custom scene relighting (preserves painted sunset/day/twilight harmony, ZERO navy blotches or white wall burnout!)
+                vec3 c_amb = vec3(0.74, 0.76, 0.84);
+                if (layer_id < 0.5) c_amb = vec3(0.96, 0.96, 0.98);
+                else if (layer_id > 2.5) c_amb = vec3(0.68, 0.70, 0.78);
+                vec3 c_dir = normalize(vec3(0.45, 0.72, 0.58));
+                vec3 c_rim = vec3(0.24, 0.22, 0.20) * mix(0.25, 1.0, quantize_3band(max(dot(N, c_dir), 0.0)));
+                vec3 c_hero = vec3(0.0);
+                if (u_hero_vis > 0.5) {
+                    vec3 dh = u_hero_light_pos - v_world_pos;
+                    float ah = clamp(1.0 - length(vec3(dh.x, dh.y, dh.z * 0.65)) / 2.65, 0.0, 1.0);
+                    float nlh = max(dot(N, normalize(vec3(dh.x, dh.y, max(dh.z, 0.40)))), 0.0);
+                    c_hero = vec3(1.05, 0.72, 0.32) * (ah * ah) * mix(0.45, 1.0, quantize_3band(nlh)) * (u_hero_light_power * 0.42 * flick_h);
                 }
-            }
+                vec3 c_lan = vec3(0.0);
+                if (layer_id >= 1.5) {
+                    if (u_lantern_0_str > 0.05) { float a = clamp(1.0 - length(u_lantern_0 - v_world_pos)/1.65, 0.0, 1.0); c_lan += vec3(1.05, 0.68, 0.28) * (a*a) * 0.36 * u_lantern_0_str * flick_l0; }
+                    if (u_lantern_1_str > 0.05) { float a = clamp(1.0 - length(u_lantern_1 - v_world_pos)/1.65, 0.0, 1.0); c_lan += vec3(1.05, 0.68, 0.28) * (a*a) * 0.36 * u_lantern_1_str * flick_l1; }
+                    if (u_lantern_2_str > 0.05) { float a = clamp(1.0 - length(u_lantern_2 - v_world_pos)/1.65, 0.0, 1.0); c_lan += vec3(1.05, 0.68, 0.28) * (a*a) * 0.36 * u_lantern_2_str * flick_l2; }
+                }
+                vec3 raw_c = base * (c_amb + c_rim + c_hero + c_lan);
+                col = raw_c / (1.0 + max(raw_c - vec3(0.84), vec3(0.0)) * 1.45);
+            } else {
+                vec3 ambient = vec3(0.19, 0.25, 0.42);
+                if (layer_id < 0.5) ambient = vec3(0.32, 0.40, 0.62);
+                else if (layer_id < 1.5) ambient = vec3(0.24, 0.30, 0.48);
+                else if (layer_id > 3.5) ambient = vec3(0.16, 0.22, 0.36);
 
-            vec3 light_sum = (ambient * u_ambient_boost) + moon_term + hero_term + lan_term;
-            // Warm filmic compression -> rich golden brick detail, ZERO white burnout!
-            vec3 light_shaped = light_sum / (1.0 + max(light_sum - vec3(1.20), vec3(0.0)) * 0.68);
-            col = base * light_shaped;
+                // 1) Crisp Silver-Blue Crescent Moonlight (from upper-right)
+                vec3 moon_dir = normalize(vec3(0.46, 0.76, 0.46));
+                float m_ndl = max(dot(N, moon_dir), 0.0);
+                vec3 moon_term = vec3(0.34, 0.50, 0.82) * quantize_3band(m_ndl)
+                               + vec3(0.18, 0.28, 0.46) * smoothstep(0.67, 0.73, m_ndl);
+
+                // 2) Dynamic Hero Handheld Lantern
+                vec3 hero_term = vec3(0.0);
+                if (u_hero_vis > 0.5) {
+                    hero_term = calc_point_3band(
+                        v_world_pos, N, u_hero_light_pos,
+                        vec3(1.22, 0.78, 0.28), 3.10, u_hero_light_power * flick_h
+                    );
+                }
+
+                // 3) 3 Bridge Street Lanterns + Left Blazing Brazier
+                vec3 lan_term = vec3(0.0);
+                if (layer_id >= 1.5) {
+                    if (u_lantern_0_str > 0.01) lan_term += calc_point_3band(v_world_pos, N, u_lantern_0, vec3(1.38, 0.86, 0.28), 2.50, 1.15 * u_lantern_0_str * flick_l0);
+                    if (u_lantern_1_str > 0.01) lan_term += calc_point_3band(v_world_pos, N, u_lantern_1, vec3(1.38, 0.86, 0.28), 2.50, 1.15 * u_lantern_1_str * flick_l1);
+                    if (u_lantern_2_str > 0.01) lan_term += calc_point_3band(v_world_pos, N, u_lantern_2, vec3(1.38, 0.86, 0.28), 2.50, 1.15 * u_lantern_2_str * flick_l2);
+                    if (u_brazier_str > 0.01) lan_term += calc_point_3band(v_world_pos, N, u_brazier_pos, vec3(1.42, 0.62, 0.18), 2.70, 1.24 * u_brazier_str * flick_b);
+                }
+
+                // 4) Harbor Tavern & Cottage Warm Window Spill onto surrounding timber & stone quay (Twilight Bridge L1)
+                if (layer_id > 0.5 && layer_id < 1.5) {
+                    vec2 w_pts[5] = vec2[5](vec2(0.185, 0.420), vec2(0.125, 0.440), vec2(0.360, 0.425), vec2(0.472, 0.442), vec2(0.775, 0.375));
+                    for (int i = 0; i < 5; i++) {
+                        vec2 dw = (uv - w_pts[i]) * vec2(16.0 / 9.0, 1.0);
+                        float wg = exp(-dot(dw, dw) * 34.0);
+                        lan_term += vec3(1.05, 0.64, 0.24) * smooth_step_bands(wg, 5.0) * 0.62;
+                    }
+                }
+
+                vec3 light_sum = (ambient * u_ambient_boost) + moon_term + hero_term + lan_term;
+                vec3 light_shaped = light_sum / (1.0 + max(light_sum - vec3(1.20), vec3(0.0)) * 0.68);
+                col = base * light_shaped;
+            }
 
             // POST-LIGHTING GROUNDED HERO CONTACT SHADOW + DYNAMIC SWINGING CAST SHADOW on walkable L2 deck!
             if (layer_id > 1.5 && layer_id < 2.5 && u_hero_vis > 0.5 && uv.y > u_shadow_uv_y.x && uv.y < u_shadow_uv_y.y) {

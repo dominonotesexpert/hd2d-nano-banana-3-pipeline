@@ -303,29 +303,22 @@ def find_depth_valley_thresholds(smooth_dep: np.ndarray) -> Tuple[float, float, 
 
 
 def estimate_normals_from_rgb_depth(rgb: np.ndarray, depth: np.ndarray) -> np.ndarray:
-    """Clean Sobel relief + macro depth-slope 3D normal fallback when --normal is not provided."""
+    """Gentle relief 3D normals from luminance micro-texture (ZERO depth-step cliff craters on roofs/walls!)."""
     lum = (0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]) / 255.0
     d_n = depth / 255.0
-    # Fine luminance micro-relief (bricks, shingles, wood, rock)
-    gx_l = np.zeros_like(lum)
-    gy_l = np.zeros_like(lum)
-    gx_l[:, 1:-1] = (lum[:, 2:] - lum[:, :-2]) * 1.85
-    gy_l[1:-1, :] = -(lum[2:, :] - lum[:-2, :]) * 1.85
-    # Smooth macro slope from bilateral depth
-    d_blur = np.asarray(
-        Image.fromarray(np.clip(depth, 0, 255).astype(np.uint8), "L").filter(ImageFilter.GaussianBlur(3.5)),
+    # Smooth slightly before Sobel so pixel noise never becomes harsh dark shadow speckles
+    lum_s = np.asarray(
+        Image.fromarray(np.clip(lum * 255.0, 0, 255).astype(np.uint8), "L").filter(ImageFilter.GaussianBlur(0.8)),
         dtype=np.float32,
     ) / 255.0
-    gx_d = np.zeros_like(d_blur)
-    gy_d = np.zeros_like(d_blur)
-    gx_d[:, 1:-1] = (d_blur[:, 2:] - d_blur[:, :-2]) * 4.0
-    gy_d[1:-1, :] = -(d_blur[2:, :] - d_blur[:-2, :]) * 4.0
+    gx_l = np.zeros_like(lum_s)
+    gy_l = np.zeros_like(lum_s)
+    gx_l[:, 1:-1] = np.clip((lum_s[:, 2:] - lum_s[:, :-2]) * 1.4, -0.55, 0.55)
+    gy_l[1:-1, :] = np.clip(-(lum_s[2:, :] - lum_s[:-2, :]) * 1.4, -0.55, 0.55)
 
-    nx = -(gx_l + gx_d)
-    ny = -(gy_l + gy_d)
-    # Flat upward tendency on horizontal ground bands where depth increases smoothly downward
-    ny += np.clip(-gy_d * 0.35, 0.0, 0.35)
-    nz = np.ones_like(nx) * 0.72
+    nx = -gx_l
+    ny = -gy_l
+    nz = np.ones_like(nx) * 1.0
     # Keep sky strictly flat camera-facing (#8080FF)
     sky = d_n < 0.07
     nx[sky] = 0.0
@@ -579,50 +572,49 @@ def uv_to_world_z0(u: float, v: float, z: float = 0.22) -> List[float]:
 
 
 def auto_detect_scene_lights(master: np.ndarray, l2_mask: np.ndarray, l3_mask: np.ndarray, walk_y: float) -> Dict:
-    """Detect up to 3 warm midground lamps + 1 near-ground accent light + sky moon/sun origin automatically."""
+    """Detect localized warm glowing lamps/windows (ignoring sunlit roads/walls!) + sky sun/moon origin."""
     r, g, b = master[..., 0], master[..., 1], master[..., 2]
-    warm_score = np.clip((r - 170.0) / 85.0, 0.0, 1.0) * np.clip((r - b - 35.0) / 90.0, 0.0, 1.0)
-    # Candidate lamp mask in upper-mid to ground region (avoid top 12% sky)
-    yy, xx = np.mgrid[0:H, 0:W]
-    cand = (warm_score > 0.32) & (yy >= int(H * 0.16)) & (yy <= int(H * 0.88)) & (l2_mask | l3_mask)
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    # Local contrast check: real glowing lamps/windows are MUCH brighter than their 18px neighborhood (excludes bright roads/plaster!)
+    lum_local_bg = np.asarray(
+        Image.fromarray(np.clip(lum, 0, 255).astype(np.uint8), "L").filter(ImageFilter.GaussianBlur(14)),
+        dtype=np.float32,
+    )
+    local_pop = np.clip((lum - lum_local_bg - 28.0) / 80.0, 0.0, 1.0)
+    warm_core = np.clip((r - 200.0) / 55.0, 0.0, 1.0) * np.clip((r - b - 55.0) / 95.0, 0.0, 1.0) * local_pop
 
-    # Greedy peak extraction with 72px non-max suppression so lights are well spaced!
+    yy, xx = np.mgrid[0:H, 0:W]
+    cand = (warm_core > 0.22) & (yy >= int(H * 0.16)) & (yy <= int(H * 0.78)) & (l2_mask | l3_mask)
+
     score_blur = np.asarray(
-        Image.fromarray(np.clip(warm_score * cand * 255.0, 0, 255).astype(np.uint8), "L").filter(ImageFilter.GaussianBlur(4)),
+        Image.fromarray(np.clip(warm_core * cand * 255.0, 0, 255).astype(np.uint8), "L").filter(ImageFilter.GaussianBlur(3)),
         dtype=np.float32,
     )
     found_uvs: List[Tuple[float, float, float]] = []
     work = score_blur.copy()
-    for _ in range(4):
+    for _ in range(3):
         idx = int(np.argmax(work))
         val = float(work.flat[idx])
-        if val < 28.0:
+        if val < 24.0:
             break
         py, px = divmod(idx, W)
-        found_uvs.append((px / float(W), py / float(H), val / 255.0))
-        work[max(0, py - 48) : min(H, py + 48), max(0, px - 72) : min(W, px + 72)] = 0.0
+        found_uvs.append((px / float(W), py / float(H), min(1.0, val / 160.0)))
+        work[max(0, py - 54) : min(H, py + 54), max(0, px - 80) : min(W, px + 80)] = 0.0
 
-    # Sort horizontally for clean left-to-right assignment
     found_uvs.sort(key=lambda t: t[0])
     lantern_uvs = []
     lantern_world = []
     for i in range(3):
         if i < len(found_uvs):
             u, v, strength = found_uvs[i]
-            lantern_uvs.append([round(u, 4), round(v, 4), round(min(1.0, 0.55 + strength * 0.7), 3)])
+            lantern_uvs.append([round(u, 4), round(v, 4), round(min(0.85, 0.35 + strength * 0.45), 3)])
             lantern_world.append(uv_to_world_z0(u, v, 0.24))
         else:
-            # Inactive dummy light far offscreen (strength = 0)
             lantern_uvs.append([0.5, 0.5, 0.0])
             lantern_world.append([0.0, 20.0, 0.24])
 
-    if len(found_uvs) >= 4:
-        bu, bv, bs = found_uvs[3]
-        brazier_uv = [round(bu, 4), round(bv, 4), round(min(1.0, 0.55 + bs * 0.7), 3)]
-        brazier_world = uv_to_world_z0(bu, bv, 0.95)
-    else:
-        brazier_uv = [0.2, 0.75, 0.0]
-        brazier_world = [0.0, 20.0, 0.95]
+    brazier_uv = [0.2, 0.75, 0.0]
+    brazier_world = [0.0, 20.0, 0.95]
 
     # Auto-detect brightest sky point (sun / moon) in upper 34% for slanted volumetric god-rays!
     sky_lum = (0.299 * r + 0.587 * g + 0.114 * b)[: int(H * 0.34), :]
@@ -725,38 +717,70 @@ def build_generic_webgl2_preview(out_dir: Path, cfg: Dict, title: str) -> Path:
     gc = cfg["godray_color"]
     hc = cfg["haze_color"]
 
-    # Inject clean custom-scene overrides (water toggle, dynamic lights, walkable Y, god-ray origin)
+    # Inject clean artist-faithful custom-scene lighting overrides!
+    # Preserves original painted twilight/sunset/daylight color harmony (ZERO dark-blue night blotches, ZERO white wall burnout!)
     html = html.replace(
         "float fjordBlend = (uLayerId < 0.5) ? smoothstep(0.492, 0.578, uv.y) : 0.0;",
         f"float fjordBlend = (uLayerId < 0.5 && {water_y:.3f} < 0.99) ? smoothstep({water_y - 0.03:.3f}, {water_y + 0.05:.3f}, uv.y) : 0.0;",
     )
     html = html.replace(
-        "vec3 lsum = amb + mTerm + hTerm + lTerm;",
-        f"vec3 lsum = (amb * {amb_b:.3f}) + mTerm + hTerm + lTerm;",
+        """        vec3 amb = vec3(0.19, 0.25, 0.42);
+        if (uLayerId < 0.5) amb = vec3(0.32, 0.40, 0.62);
+        else if (uLayerId < 1.5) amb = vec3(0.24, 0.30, 0.48);
+        else if (uLayerId > 3.5) amb = vec3(0.16, 0.22, 0.36);
+
+        vec3 mdir = normalize(vec3(0.46, 0.76, 0.46));
+        float mndl = max(dot(N, mdir), 0.0);
+        vec3 mTerm = vec3(0.34, 0.50, 0.82) * quant3(mndl) + vec3(0.18, 0.28, 0.46) * smoothstep(0.67, 0.73, mndl);
+        vec3 hTerm = uHeroVis > 0.5 ? pt3Band(vWorldPos, N, uHeroLight, vec3(1.22, 0.78, 0.28), 3.10, uHeroPower * fh) : vec3(0.0);
+        vec3 lTerm = vec3(0.0);
+        if (uLayerId >= 1.5) {
+          lTerm += pt3Band(vWorldPos, N, vec3(-2.697, 0.172, 0.22), vec3(1.38, 0.86, 0.28), 2.50, 1.15 * fl0);
+          lTerm += pt3Band(vWorldPos, N, vec3(-0.019, 0.172, 0.22), vec3(1.38, 0.86, 0.28), 2.50, 1.15 * fl1);
+          lTerm += pt3Band(vWorldPos, N, vec3( 2.678, 0.172, 0.22), vec3(1.38, 0.86, 0.28), 2.50, 1.15 * fl2);
+          lTerm += pt3Band(vWorldPos, N, uBrazierPos, vec3(1.42, 0.62, 0.18), 2.70, 1.24 * fb);
+        }
+        if (uLayerId > 0.5 && uLayerId < 1.5) {
+          vec2 wpts[5] = vec2[5](vec2(0.185,0.420),vec2(0.125,0.440),vec2(0.360,0.425),vec2(0.472,0.442),vec2(0.775,0.375));
+          for (int i=0;i<5;i++) {
+            vec2 dw = (uv - wpts[i]) * vec2(16.0/9.0, 1.0);
+            lTerm += vec3(1.05, 0.64, 0.24) * smoothBands(exp(-dot(dw, dw) * 34.0), 5.0) * 0.62;
+          }
+        }
+        vec3 lsum = amb + mTerm + hTerm + lTerm;
+        col = alb.rgb * (lsum / (1.0 + max(lsum - vec3(1.20), vec3(0.0)) * 0.68));""",
+        f"""        // Artist-faithful custom scene relighting: preserves original painted sky/roof/wall harmony while
+        // adding crisp directional rim & smooth dynamic lantern/window illumination (ZERO dark blotches or white blowout!)
+        vec3 amb = vec3(0.74, 0.76, 0.84);
+        if (uLayerId < 0.5) amb = vec3(0.96, 0.96, 0.98);
+        else if (uLayerId > 2.5) amb = vec3(0.68, 0.70, 0.78);
+        vec3 mdir = normalize(vec3({(sl[0] - 0.5) * 1.6:.3f}, 0.72, 0.58));
+        float mndl = max(dot(N, mdir), 0.0);
+        vec3 mTerm = vec3({gc[0]*0.26:.3f}, {gc[1]*0.26:.3f}, {gc[2]*0.26:.3f}) * mix(0.25, 1.0, quant3(mndl));
+        vec3 hTerm = vec3(0.0);
+        if (uHeroVis > 0.5) {{
+          vec3 dh = uHeroLight - vWorldPos;
+          float ah = clamp(1.0 - length(vec3(dh.x, dh.y, dh.z * 0.65)) / 2.65, 0.0, 1.0);
+          float nlh = max(dot(N, normalize(vec3(dh.x, dh.y, max(dh.z, 0.40)))), 0.0);
+          hTerm = vec3(1.05, 0.72, 0.32) * (ah * ah) * mix(0.45, 1.0, quant3(nlh)) * (uHeroPower * 0.42 * fh);
+        }}
+        vec3 lTerm = vec3(0.0);
+        if (uLayerId >= 1.5) {{
+          vec3 lp0 = vec3({lw[0][0]}, {lw[0][1]}, {lw[0][2]});
+          vec3 lp1 = vec3({lw[1][0]}, {lw[1][1]}, {lw[1][2]});
+          vec3 lp2 = vec3({lw[2][0]}, {lw[2][1]}, {lw[2][2]});
+          float ls0 = {lu[0][2]:.3f}, ls1 = {lu[1][2]:.3f}, ls2 = {lu[2][2]:.3f};
+          if (ls0 > 0.05) {{ float a = clamp(1.0 - length(lp0 - vWorldPos)/1.65, 0.0, 1.0); lTerm += vec3(1.05, 0.68, 0.28) * (a*a) * 0.36 * ls0 * fl0; }}
+          if (ls1 > 0.05) {{ float a = clamp(1.0 - length(lp1 - vWorldPos)/1.65, 0.0, 1.0); lTerm += vec3(1.05, 0.68, 0.28) * (a*a) * 0.36 * ls1 * fl1; }}
+          if (ls2 > 0.05) {{ float a = clamp(1.0 - length(lp2 - vWorldPos)/1.65, 0.0, 1.0); lTerm += vec3(1.05, 0.68, 0.28) * (a*a) * 0.36 * ls2 * fl2; }}
+        }}
+        vec3 rawCol = alb.rgb * (amb + mTerm + hTerm + lTerm);
+        // Gentle filmic shoulder prevents already-lit walls, clouds & cobblestones from blowing out to flat white!
+        col = rawCol / (1.0 + max(rawCol - vec3(0.84), vec3(0.0)) * 1.45);""",
     )
     html = html.replace(
         "uv.y > 0.620 && uv.y < 0.680",
         f"uv.y > {smin:.4f} && uv.y < {smax:.4f}",
-    )
-    html = html.replace(
-        "vec3(-2.697, 0.172, 0.22), vec3(1.38, 0.86, 0.28), 2.50, 1.15 * fl0",
-        f"vec3({lw[0][0]}, {lw[0][1]}, {lw[0][2]}), vec3(1.38, 0.86, 0.28), 2.80, {1.15 * lu[0][2]:.3f} * fl0",
-    )
-    html = html.replace(
-        "vec3(-0.019, 0.172, 0.22), vec3(1.38, 0.86, 0.28), 2.50, 1.15 * fl1",
-        f"vec3({lw[1][0]}, {lw[1][1]}, {lw[1][2]}), vec3(1.38, 0.86, 0.28), 2.80, {1.15 * lu[1][2]:.3f} * fl1",
-    )
-    html = html.replace(
-        "vec3( 2.678, 0.172, 0.22), vec3(1.38, 0.86, 0.28), 2.50, 1.15 * fl2",
-        f"vec3({lw[2][0]}, {lw[2][1]}, {lw[2][2]}), vec3(1.38, 0.86, 0.28), 2.80, {1.15 * lu[2][2]:.3f} * fl2",
-    )
-    html = html.replace(
-        "uBrazierPos, vec3(1.42, 0.62, 0.18), 2.70, 1.24 * fb",
-        f"uBrazierPos, vec3(1.42, 0.62, 0.18), 2.70, {1.24 * bu[2]:.3f} * fb",
-    )
-    html = html.replace(
-        "gl.uniform3f(gl.getUniformLocation(progLayer, \"uBrazierPos\"), -3.39, -1.55, 0.95 * state.explode + 0.12);",
-        f"gl.uniform3f(gl.getUniformLocation(progLayer, \"uBrazierPos\"), {bw[0]}, {bw[1]}, {bw[2]} * state.explode + 0.12);",
     )
     html = html.replace(
         "const heroPos = [state.heroX, -0.425 + bob, heroZ];",
@@ -772,17 +796,23 @@ def build_generic_webgl2_preview(out_dir: Path, cfg: Dict, title: str) -> Path:
     )
     html = html.replace(
         "col += vec3(0.48, 0.68, 0.96) * rr * 0.22;",
-        f"col += vec3({gc[0]:.3f}, {gc[1]:.3f}, {gc[2]:.3f}) * rr * 0.22;",
+        f"col += vec3({gc[0]:.3f}, {gc[1]:.3f}, {gc[2]:.3f}) * rr * 0.14;",
     )
     html = html.replace(
         "vec3(0.08, 0.13, 0.25)",
         f"vec3({hc[0]:.3f}, {hc[1]:.3f}, {hc[2]:.3f})",
     )
-    # Disable Twilight-Bridge-specific canal reflection cards & hardcoded lamp cones on non-water custom scenes
+    # Prevent bright sunset skies from clipping white under bloom; reduce sky bloom slightly
+    html = html.replace(
+        "float m = smoothstep(0.82, 0.99, max(dot(c, vec3(0.299,0.587,0.114)), max(c.r, max(c.g, c.b))*0.94));",
+        "float m = smoothstep(0.88, 1.0, max(dot(c, vec3(0.299,0.587,0.114)), max(c.r, max(c.g, c.b))*0.92)) * smoothstep(0.16, 0.34, uv.y);",
+    )
+    # Disable Twilight-Bridge-specific canal reflection cards & river mist in custom non-water scenes
     if water_y >= 0.99:
         html = html.replace("drawRefl(-2.16, 0, texMap.L1_col, texMap.L1_emi);", "// custom scene: no bridge canal refl")
         html = html.replace("drawRefl(-0.06, 1, texMap.L2_col, texMap.L2_emi);", "// custom scene: no bridge arch refl")
-    # Update airborne cones to auto-detected warm lamp UV coordinates
+        html = html.replace("drawMist(-1.1, -0.020, 0.47, 0.65, 0.28, [0.36, 0.50, 0.78], 0.46, 0.57, 1.04);", "// custom scene: keep foreground crystal clear")
+    # Update airborne glows to localized gentle warm halos at auto-detected glowing windows/lamps (NO harsh downward bridge cones!)
     html = html.replace(
         "float lxs[3] = float[3](0.280, 0.498, 0.719);",
         f"vec3 lpts[3] = vec3[3](vec3({lu[0][0]},{lu[0][1]},{lu[0][2]}), vec3({lu[1][0]},{lu[1][1]},{lu[1][2]}), vec3({lu[2][0]},{lu[2][1]},{lu[2][2]}));",
@@ -793,15 +823,15 @@ def build_generic_webgl2_preview(out_dir: Path, cfg: Dict, title: str) -> Path:
     )
     html = html.replace(
         "float cy = uv.y - 0.468; float cone = 0.0;",
-        "float cy = uv.y - lpts[i].y; float cone = 0.0;",
+        "float cy = -1.0; float cone = 0.0;",
     )
     html = html.replace(
         "float dx = abs(uv.x - lxs[i]) / (0.012 + cy * 0.30);",
-        "float dx = abs(uv.x - lpts[i].x) / (0.012 + cy * 0.30);",
+        "float dx = 2.0;",
     )
     html = html.replace(
         "acc += vec3(1.0, 0.70, 0.26) * clamp(halo + cone, 0.0, 1.0) * 0.38 * fl;",
-        "acc += vec3(1.0, 0.70, 0.26) * clamp(halo + cone, 0.0, 1.0) * 0.38 * fl * lpts[i].z;",
+        "acc += vec3(1.0, 0.72, 0.30) * clamp(halo, 0.0, 1.0) * 0.22 * fl * lpts[i].z;",
     )
     html = html.replace(
         "vec2 db = (uv - vec2(0.194, 0.758)) * vec2(16.0/9.0, 1.0);",
@@ -809,7 +839,14 @@ def build_generic_webgl2_preview(out_dir: Path, cfg: Dict, title: str) -> Path:
     )
     html = html.replace(
         "acc += vec3(1.0, 0.50, 0.14) * clamp(br, 0.0, 1.0) * 0.36 * fb;",
-        f"acc += vec3(1.0, 0.50, 0.14) * clamp(br, 0.0, 1.0) * {0.36 * bu[2]:.3f} * fb;",
+        f"acc += vec3(1.0, 0.50, 0.14) * clamp(br, 0.0, 1.0) * {0.22 * bu[2]:.3f} * fb;",
+    )
+    # Remove hardcoded bridge-brazier rising sparks in custom scenes (keep only ambient golden fireflies!)
+    html = html.replace("bool isB = (i < 7);", "bool isB = false;")
+    # Subtle warm hero lantern aura (never washes out background!)
+    html = html.replace(
+        "float aura = exp(-dot(dv, dv) * 56.0) * 0.18 + exp(-dot(dv, dv) * 260.0) * 0.22;",
+        "float aura = exp(-dot(dv, dv) * 85.0) * 0.11 + exp(-dot(dv, dv) * 320.0) * 0.14;",
     )
 
     out_html = out_dir / "preview_webgl2.html"
